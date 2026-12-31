@@ -1,0 +1,15 @@
+{
+  "name": "beary-ui",
+  "license": "MIT",
+  "version": "0.10.0",
+  "type": "module",
+  "module": "src/index.ts",
+  "scripts": {
+    "demo": "bun examples/chat.ts",
+    "shaders": "bun examples/shaders.ts",
+    "bench": "bun examples/bench.ts",
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "devDependencies": { "@types/bun": "^1.5.0" }
+}
