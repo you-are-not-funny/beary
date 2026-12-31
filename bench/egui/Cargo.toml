@@ -1,0 +1,10 @@
+[package]
+name = "egui-bench"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+memory-stats = "1"
+egui = "0.32"
+[profile.release]
+lto = true
+codegen-units = 1
