@@ -92,9 +92,13 @@ export class Canvas implements Painter {
   private blend(i: number, color: number, alpha: number) {
     if (alpha >= 255) { this.pixels[i] = color | 0xff000000; return; }
     const d = this.pixels[i]!, na = 255 - alpha;
-    const r = (((color >>> 16) & 255) * alpha + ((d >>> 16) & 255) * na + 127) / 255;
-    const g = (((color >>> 8) & 255) * alpha + ((d >>> 8) & 255) * na + 127) / 255;
-    const b = ((color & 255) * alpha + (d & 255) * na + 127) / 255;
+    // (y + 1 + (y >> 8)) >> 8 equals floor(y / 255) for every y that can occur here.
+    let r = ((color >>> 16) & 255) * alpha + ((d >>> 16) & 255) * na + 127;
+    let g = ((color >>> 8) & 255) * alpha + ((d >>> 8) & 255) * na + 127;
+    let b = (color & 255) * alpha + (d & 255) * na + 127;
+    r = (r + 1 + (r >> 8)) >> 8;
+    g = (g + 1 + (g >> 8)) >> 8;
+    b = (b + 1 + (b >> 8)) >> 8;
     this.pixels[i] = 0xff000000 | (r << 16) | (g << 8) | b;
   }
 
@@ -171,8 +175,9 @@ export class Canvas implements Painter {
     for (let y = clip.y; y < clip.y + clip.h; y++) {
       const row = Math.floor(((y - box.y + 0.5) * img.h) / box.h) * img.w;
       for (let x = clip.x; x < clip.x + clip.w; x++) {
-        const d = roundRectDistance(x + 0.5, y + 0.5, box.x + box.w / 2, box.y + box.h / 2, box.w / 2 - rad, box.h / 2 - rad, rad);
-        const cov = fillCoverage(d);
+        // Square images need no distance maths, unless their edges fall between pixels.
+        const cov = rad === 0 && Number.isInteger(box.x) && Number.isInteger(box.y) && Number.isInteger(box.w) && Number.isInteger(box.h)
+          ? 1 : fillCoverage(roundRectDistance(x + 0.5, y + 0.5, box.x + box.w / 2, box.y + box.h / 2, box.w / 2 - rad, box.h / 2 - rad, rad));
         if (cov <= 0) continue;
         const p = img.pixels[row + Math.floor(((x - box.x + 0.5) * img.w) / box.w)]!;
         this.blend(y * this.width + x, p, Math.round(cov * (p >>> 24)));

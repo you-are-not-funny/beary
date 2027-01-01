@@ -1,3 +1,6 @@
+import { setMemoScope, Col } from "./node.ts";
+import * as menu from "./menu.ts";
+import { sweepMemos } from "./node.ts";
 import type { Size } from "./node.ts";
 import { Canvas, type Painter, type Rect } from "../render/canvas.ts";
 import type { Color } from "../render/color.ts";
@@ -14,6 +17,8 @@ interface EditState { cursor: number; anchor: number; shift: number; scrollY: nu
 const contains = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 
 /** Retained UI state plus event dispatch and painting. Has no window or SDL dependency. */
+export interface AccessibleNode { role: string; name: string; value?: string; focused: boolean; bounds: Rect; children: AccessibleNode[] }
+
 export class UiRoot {
   dirty = true;
   animating = false;
@@ -60,12 +65,48 @@ export class UiRoot {
     this.dirty = true;
   }
 
+  /** Roles, names and positions of what is on screen, for tests and assistive tools. */
+  accessibilityTree(node = this.ensure()): AccessibleNode {
+    const n = node.node, style = n.style as { onClick?: unknown; onDrag?: unknown; tooltip?: string; label?: string; value?: string; placeholder?: string };
+    const textOf = (l: Laid): string => (l.node.kind === "text" ? l.node.text : l.children.map(textOf).join(" ").trim());
+    const role = n.kind === "input" ? "textbox" : n.kind === "image" ? "image" : n.kind === "text" ? "text"
+      : style.onDrag ? "slider" : style.onClick ? "button" : "group";
+    const name = style.label ?? (role === "textbox" ? style.placeholder ?? "" : role === "group" ? "" : textOf(node) || (style.tooltip ?? ""));
+    return {
+      role, name, bounds: node.rect, focused: node.key === this.focused,
+      ...(role === "textbox" ? { value: style.value ?? "" } : {}),
+      // A button's or slider's contents are already its name.
+      children: role === "button" || role === "slider" ? [] : node.children.map((c) => this.accessibilityTree(c)),
+    };
+  }
+
   private ensure(): Laid {
     if (this.tree) return this.tree;
     const screen = { x: 0, y: 0, w: this.width, h: this.height };
     this.layout.begin();
+    setMemoScope(this);
     this.tree = this.layout.arrange(this.view({ width: this.width, height: this.height }), screen, screen, "root");
+    sweepMemos(this);
+    setMemoScope(null);
+    if (menu.current && (menu.current.owner ?? this) === this) {
+      const m = menu.current;
+      // Fix the position when first shown, so the menu does not follow the pointer.
+      m.x ??= Math.max(0, this.pointer.x);
+      m.y ??= Math.max(0, this.pointer.y);
+      const w = Math.min(this.width, Math.max(160, ...m.items.map((i) => this.font.measure(i.label, DEFAULT_SIZE) + 40)));
+      const h = Math.min(this.height, m.items.length * menu.ITEM_HEIGHT + 8);
+      const rect = { x: Math.max(0, Math.min(m.x, this.width - w)), y: Math.max(0, Math.min(m.y, this.height - h)), w, h };
+      this.tree.children.push(this.layout.arrange(menu.menuNode(m, h), rect, screen, "menu"));
+    }
     // Only stateful nodes need tracking; hashing every key each frame is wasted work.
+    const tip = !menu.current && this.tipKey ? this.find(this.tipKey, this.tree)?.node.style.tooltip : undefined;
+    if (tip) {
+      const w = Math.min(this.width, this.font.measure(tip, DEFAULT_SIZE) + 20), h = this.font.lineHeight(DEFAULT_SIZE) + 12;
+      // Below the pointer, or above it near the bottom edge, so it never sits under the pointer.
+      const y = this.pointer.y + 18 + h > this.height ? this.pointer.y - h - 8 : this.pointer.y + 18;
+      const rect = { x: Math.max(0, Math.min(this.pointer.x, this.width - w)), y, w, h };
+      this.tree.children.push(this.layout.arrange(Col({ padding: [6, 10], radius: 6, bg: "#111214" }, tip), rect, screen, "tooltip"));
+    }
     const seen = new Set<string>();
     const walk = (l: Laid) => {
       const n = l.node;
@@ -157,7 +198,79 @@ export class UiRoot {
     return this.indexInLine(p, lines[row]!, x - l.rect.x - INPUT_PAD + state.shift);
   }
 
+  /** Handles what an open menu or a right click takes over. True means the event is used up. */
+  private handleMenu(e: UiEvent): boolean {
+    if (e.type === "down") {
+      const path = this.hit(e.x, e.y);
+      if (menu.current && !path.some((l) => l.key === "menu")) { menu.closeMenu(); this.invalidate(); return true; }
+      if (e.button === 3) {
+        this.pointer = { x: e.x, y: e.y };
+        const target = path.find((l) => l.node.style.onContextMenu);
+        target?.node.style.onContextMenu!();
+        this.invalidate();
+        return true;
+      }
+    } else if (menu.current && (e.type === "key" || e.type === "text" || e.type === "compose")) {
+      // An open menu owns the keyboard.
+      if (e.type === "key") {
+        const item = menu.current.items[menu.current.index];
+        if (e.scancode === Scan.Down) menu.move(1);
+        else if (e.scancode === Scan.Up) menu.move(-1);
+        else if (e.scancode === Scan.Escape || e.scancode === Scan.Left) menu.back();
+        else if (item && (e.scancode === Scan.Return || e.scancode === Scan.Space || (e.scancode === Scan.Right && item.submenu))) menu.choose(item);
+      }
+      this.invalidate();
+      return true;
+    } else if (menu.current && e.type === "wheel") {
+      menu.closeMenu();
+      this.invalidate();
+      return true;
+    }
+    return false;
+  }
+
+  private sliding: string | null = null;
+  private tipKey: string | null = null;
+
+  /** Dragging and arrow keys for sliders. True means the event is used up. */
+  private handleSlide(e: UiEvent): boolean {
+    const slide = (l: Laid | null | undefined, x: number) => {
+      if (!l?.node.style.onDrag) return;
+      l.node.style.onDrag(Math.max(0, Math.min(1, (x - l.rect.x) / Math.max(1, l.rect.w))));
+      this.invalidate();
+    };
+    if (e.type === "down" && e.button === 1) {
+      const target = this.hit(e.x, e.y).find((l) => l.node.style.onDrag);
+      this.sliding = target?.key ?? null;
+      slide(target, e.x);
+    } else if (e.type === "up") this.sliding = null;
+    else if (e.type === "move") {
+      if (this.sliding) slide(this.find(this.sliding), e.x);
+      const tip = this.hit(e.x, e.y).find((l) => l.node.style.tooltip)?.key ?? null;
+      if (tip !== this.tipKey) { this.tipKey = tip; this.invalidate(); }
+    } else if (e.type === "leave" && this.tipKey) { this.tipKey = null; this.invalidate(); }
+    else if (e.type === "key" && this.focused && (e.scancode === Scan.Left || e.scancode === Scan.Right)) {
+      const arrow = this.find(this.focused)?.node.style.onArrow;
+      if (arrow) {
+        arrow(e.scancode === Scan.Right ? 1 : -1);
+        this.invalidate();
+        return true;
+      }
+    }
+    return false;
+  }
+
   handle(e: UiEvent) {
+    menu.setActive(this);
+    try {
+      this.dispatch(e);
+    } finally {
+      menu.setActive(null);
+    }
+  }
+
+  private dispatch(e: UiEvent) {
+    if (this.handleMenu(e) || this.handleSlide(e)) return;
     switch (e.type) {
       case "window": case "reset": this.dirty = true; break;
       case "leave": this.pointer = { x: -1, y: -1 }; this.dirty = true; break;

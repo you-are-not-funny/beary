@@ -46,3 +46,9 @@ export function decodeEvent(v: DataView, readString: (pointer: bigint) => string
     default: return type >= 0x202 && type < 0x300 ? { type: "window" } : null;
   }
 }
+
+/** Which windows get an event. Quit, and events that name no window, go to all of them. */
+export function eventTargets(type: number, windowId: number, open: number[]): number[] {
+  if (type === 0x100 || windowId === 0) return open;
+  return open.includes(windowId) ? [windowId] : [];
+}

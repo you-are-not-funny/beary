@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { inflateSync } from "node:zlib";
+import { decodeJpeg } from "./jpeg.ts";
 import type { Image } from "./canvas.ts";
 
 const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
@@ -48,4 +49,7 @@ export function decodePng(data: Uint8Array): Image {
 }
 
 /** Load once and reuse the result: textures are cached per Image object. */
-export const loadImage = (path: string): Image => decodePng(readFileSync(path));
+export function loadImage(path: string): Image {
+  const data = readFileSync(path);
+  return data[0] === 0xff && data[1] === 0xd8 ? decodeJpeg(data) : decodePng(data);
+}

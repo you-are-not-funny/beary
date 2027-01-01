@@ -130,6 +130,8 @@ export class App {
     }
   }
 
+  accessibilityTree() { return this.ui?.accessibilityTree() ?? null; }
+
   /** The underlying window, for tests and advanced use. */
   get nativeWindow() { return this.window; }
 }

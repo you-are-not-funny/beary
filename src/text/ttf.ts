@@ -48,7 +48,11 @@ export class TrueTypeFont {
       if (v.getUint16(sub) === 12) f12 = sub;
     }
     if (f12) return (cp) => {
-      for (let i = 0; i < v.getUint32(f12 + 12); i++) {
+      // Groups are sorted: binary search for the first one ending at or after cp.
+      const count = v.getUint32(f12 + 12);
+      let lo = 0, hi = count;
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (v.getUint32(f12 + 20 + mid * 12) < cp) lo = mid + 1; else hi = mid; }
+      for (let i = lo; i < count; i++) {
         const g = f12 + 16 + i * 12;
         if (cp >= v.getUint32(g) && cp <= v.getUint32(g + 4)) return v.getUint32(g + 8) + cp - v.getUint32(g);
       }
@@ -57,8 +61,9 @@ export class TrueTypeFont {
     if (!f4) throw new Error("Unsupported font: no Unicode cmap");
     return (cp) => {
       const n = v.getUint16(f4 + 6) / 2;
-      for (let i = 0; i < n; i++) {
-        if (cp > v.getUint16(f4 + 14 + i * 2)) continue;
+      let lo = 0, hi = n;
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (v.getUint16(f4 + 14 + mid * 2) < cp) lo = mid + 1; else hi = mid; }
+      for (let i = lo; i < n; i++) {
         const start = v.getUint16(f4 + 16 + n * 2 + i * 2);
         if (cp < start) return 0;
         const delta = v.getUint16(f4 + 16 + n * 4 + i * 2);

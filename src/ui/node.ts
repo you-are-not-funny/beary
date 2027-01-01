@@ -12,6 +12,16 @@ export interface Style {
   minWidth?: number;
   /** Never wider than this. To center it, put it in a Row with justify: "center". */
   maxWidth?: number;
+  /** Right click. Usually calls openMenu(). */
+  onContextMenu?: () => void;
+  /** Accessible name, when the visible text does not describe the node. */
+  label?: string;
+  /** Shown while the pointer is over the node. */
+  tooltip?: string;
+  /** Press and drag: receives the horizontal position from 0 to 1. */
+  onDrag?: (fraction: number) => void;
+  /** Left and Right while focused. */
+  onArrow?: (step: 1 | -1) => void;
   height?: number;
   /** Share of leftover space along the parent's main axis. */
   grow?: number;
@@ -124,13 +134,28 @@ export const Progress = (value: number, style: Style = {}): Node => {
     v > 0 && Col({ grow: v, radius: 4, bg: "#5865f2" }), v < 1 && Col({ grow: 1 - v }));
 };
 
-const memos = new Map<string, { deps: unknown[]; node: Node }>();
+const memos = new Map<string, { deps: unknown[]; node: Node; used: boolean; owner: object | null }>();
+let scope: object | null = null;
+/** The window whose view is being built. */
+export const setMemoScope = (owner: object | null) => (scope = owner);
+/** Called after each frame: forgets entries the frame did not ask for. */
+export function sweepMemos(owner: object | null = null) {
+  for (const [key, entry] of memos) {
+    if (entry.owner !== owner) continue; // another window's entry
+    if (entry.used) entry.used = false;
+    else memos.delete(key);
+  }
+}
 /** Reuses a subtree until a dependency changes. Keys are global, so make them unique. */
 export function memo(key: string, deps: unknown[], build: () => Node): Node {
   const hit = memos.get(key);
-  if (hit && hit.deps.length === deps.length && deps.every((d, i) => Object.is(d, hit.deps[i]))) return hit.node;
+  if (hit && hit.deps.length === deps.length && deps.every((d, i) => Object.is(d, hit.deps[i]))) {
+    hit.used = true;
+    hit.owner = scope;
+    return hit.node;
+  }
   const node = build();
-  memos.set(key, { deps: [...deps], node });
+  memos.set(key, { deps: [...deps], node, used: true, owner: scope });
   return node;
 }
 
@@ -149,3 +174,18 @@ export function Grid(width: number, { minItemWidth, gap = 0, ...style }: Style &
   }
   return Col({ gap, ...style }, rows);
 }
+
+const unit = (v: number) => Math.max(0, Math.min(1, v || 0));
+/** value is 0..1. Drag it, or focus it and use Left and Right. */
+export function Slider(value: number, onChange: (value: number) => void, style: Style = {}): Node {
+  const v = unit(value);
+  return {
+    kind: "box", dir: "column", focusable: true, children: [Progress(v)],
+    style: { padding: [6, 0], onClick: () => {}, onDrag: onChange, onArrow: (step) => onChange(unit(Math.round((v + step * 0.05) * 100) / 100)), ...style },
+  };
+}
+export const Radio = (label: string, selected: boolean, onSelect: () => void, style: Style = {}): Node => ({
+  kind: "box", dir: "row", focusable: true,
+  style: { gap: 8, padding: 4, radius: 6, align: "center", onClick: onSelect, ...style },
+  children: [Col({ width: 18, height: 18, radius: 9, padding: 4, bg: "#80848e" }, selected && Col({ height: 10, radius: 5, bg: "#ffffff" })), Text(label)],
+});

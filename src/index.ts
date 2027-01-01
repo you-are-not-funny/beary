@@ -1,5 +1,7 @@
 export * from "./ui/node.ts";
+export { decodeJpeg } from "./render/jpeg.ts";
 export { decodePng, loadImage } from "./render/image.ts";
+export { openMenu, closeMenu, type MenuItem } from "./ui/menu.ts";
 export { state } from "./ui/state.ts";
 export { App, run, type AppOptions } from "./ui/app.ts";
 export { UiRoot, type Clipboard } from "./ui/root.ts";

@@ -53,12 +53,20 @@ export class Gpu {
   free(handle: bigint) { this.lib.mi_MgpuFree(handle); }
 
   /** Evaluates a program once per element of a w*h float32 buffer and reads it back. */
+  // Reused by every run(), so a shader frame allocates no argument arrays.
+  private states = new BigInt64Array(1);
+  private lens = new Int32Array(1);
+  private offsets = new Int32Array(5);
+  private dims = new BigInt64Array([1n, 1n, 1n, 1n]);
+  private noConsts = new Float64Array(1);
+
   run(handle: bigint, w: number, h: number, p: Program, out: Float32Array) {
-    const states = new BigInt64Array([handle]);
-    const lens = new Int32Array([p.ops.length]);
-    const consts = p.consts.length ? p.consts : new Float64Array(1);
-    const offsets = new Int32Array(5);
-    const dims = new BigInt64Array([1n, 1n, BigInt(h), BigInt(w)]);
+    const { states, lens, offsets, dims } = this;
+    states[0] = handle;
+    lens[0] = p.ops.length;
+    dims[2] = BigInt(h);
+    dims[3] = BigInt(w);
+    const consts = p.consts.length ? p.consts : this.noConsts;
     check(this.lib.mi_MgpuIterate(ptr(states), 1, null, 0, ptr(p.ops), ptr(p.args), ptr(lens), 1,
       ptr(consts), p.consts.length, ptr(offsets), 0, ptr(dims), 0, 1, -1, 1), "iterate");
     check(this.lib.mi_MgpuRead(handle, ptr(out)), "read");

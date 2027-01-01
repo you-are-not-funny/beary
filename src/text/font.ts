@@ -22,7 +22,9 @@ export class Font {
   private sizes = new Map<number, Map<number, Glyph>>();
   private glyphCount = 0;
   private widths = new Map<string, number>();
-  private wrapped = new Map<string, string[]>();
+  // size, then width, then text: looking up never copies the text into a new key.
+  private wrapped = new Map<number, Map<number, Map<string, string[]>>>();
+  private wrappedCount = 0;
   private chars = new Map<number, { ttf: TrueTypeFont; id: number; advance: number }>();
   private fallbacks = new Map<string, TrueTypeFont | null>();
   private constructor(private ttf: TrueTypeFont) {}
@@ -77,11 +79,20 @@ export class Font {
 
   /** Greedy word wrap; words wider than the line are split. */
   wrap(text: string, size: number, maxWidth: number): string[] {
-    const key = `${size}|${maxWidth}|${text}`;
-    let cached = this.wrapped.get(key);
+    let bySize = this.wrapped.get(size);
+    if (!bySize) this.wrapped.set(size, (bySize = new Map()));
+    let byText = bySize.get(maxWidth);
+    if (!byText) bySize.set(maxWidth, (byText = new Map()));
+    let cached = byText.get(text);
     if (!cached) {
-      if (this.wrapped.size > 5000) this.wrapped.clear();
-      this.wrapped.set(key, (cached = this.breakLines(text, size, maxWidth)));
+      cached = this.breakLines(text, size, maxWidth);
+      if (++this.wrappedCount > 5000) {
+        this.wrapped.clear();
+        this.wrappedCount = 1;
+        this.wrapped.set(size, new Map([[maxWidth, byText]]));
+        byText.clear();
+      }
+      byText.set(text, cached);
     }
     return cached;
   }

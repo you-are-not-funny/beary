@@ -1,6 +1,6 @@
 import { dlopen, FFIType as T, ptr, CString, read, toArrayBuffer, JSCallback, type Pointer } from "bun:ffi";
 import { nativeLib } from "./paths.ts";
-import { decodeEvent, type UiEvent } from "./events.ts";
+import { eventTargets, decodeEvent, type UiEvent } from "./events.ts";
 
 export type SdlLib = ReturnType<typeof loadSdl>;
 
@@ -24,6 +24,8 @@ function loadSdl() {
     SDL_UpdateTexture: { args: [T.ptr, T.ptr, T.ptr, T.i32], returns: T.bool },
     SDL_RenderTexture: { args: [T.ptr, T.ptr, T.ptr, T.ptr], returns: T.bool },
     SDL_RenderPresent: { args: [T.ptr], returns: T.bool },
+    SDL_GetWindowID: { args: [T.ptr], returns: T.u32 },
+    SDL_GetMouseFocus: { args: [], returns: T.ptr },
     SDL_PollEvent: { args: [T.ptr], returns: T.bool },
     SDL_AddEventWatch: { args: [T.ptr, T.ptr], returns: T.bool },
     SDL_RemoveEventWatch: { args: [T.ptr, T.ptr], returns: T.void },
@@ -66,6 +68,10 @@ export class Window {
   private cursors = new Map<Cursor, Pointer | null>();
   private cursor: Cursor = "default";
   private closed = false;
+  // SDL has one event queue for all windows, so events are sorted into each window's inbox.
+  private static open = new Map<number, Window>();
+  private inbox: UiEvent[] = [];
+  id = 0;
   /** Framebuffer size in physical pixels. */
   pixelWidth = 0;
   pixelHeight = 0;
@@ -94,7 +100,8 @@ export class Window {
     this.removeWatcher();
     this.watcher = new JSCallback((_: Pointer, event: Pointer) => {
       // SDL_EVENT_WINDOW_EXPOSED. Drawing can itself raise events, so never nest.
-      if (read.u32(event, 0) !== 0x204 || this.exposing) return true;
+      const target = read.u32(event, 16);
+      if (read.u32(event, 0) !== 0x204 || (target && target !== this.id) || this.exposing) return true;
       this.exposing = true;
       try {
         this.measure();
@@ -139,6 +146,8 @@ export class Window {
       this.measure();
     }
     s.SDL_StartTextInput(win);
+    this.id = s.SDL_GetWindowID(win);
+    Window.open.set(this.id, this);
   }
 
   /** Smallest size the user can resize to, in layout units. */
@@ -170,20 +179,26 @@ export class Window {
 
   /** Drains the event queue without blocking. Pointer positions are returned in layout units. */
   poll(): UiEvent[] {
-    const events: UiEvent[] = [];
     const read = (p: bigint) => String(new CString(Number(p) as Pointer));
     while (this.sdl.SDL_PollEvent(ptr(this.event))) {
-      const e = decodeEvent(this.view, read);
+      const decoded = decodeEvent(this.view, read);
+      const type = this.view.getUint32(0, true);
+      // Closing one of several windows sends only "close requested", not "quit".
+      const e: UiEvent | null = type === 0x210 ? { type: "quit" } : decoded;
       if (!e) continue;
-      if (e.type === "window") this.measure();
-      if ("x" in e) {
-        const k = this.pointerRatio / this.scale;
-        e.x *= k;
-        e.y *= k;
-      }
-      events.push(e);
+      for (const id of eventTargets(type, this.view.getUint32(16, true), [...Window.open.keys()])) Window.open.get(id)!.receive({ ...e });
     }
-    return events;
+    return this.inbox.splice(0);
+  }
+
+  private receive(e: UiEvent) {
+    if (e.type === "window") this.measure();
+    if ("x" in e) {
+      const k = this.pointerRatio / this.scale;
+      e.x *= k;
+      e.y *= k;
+    }
+    this.inbox.push(e);
   }
 
   /** Injects a raw 128-byte SDL event (used by the end-to-end tests). */
@@ -218,7 +233,8 @@ export class Window {
     const w = read.i32(surface, 8), h = read.i32(surface, 12), pitch = read.i32(surface, 16);
     const bytes = toArrayBuffer(read.ptr(surface, 24) as Pointer, 0, pitch * h);
     const pixels = new Uint32Array(w * h);
-    for (let y = 0; y < h; y++) pixels.set(new Uint32Array(bytes, y * pitch, w), y * w);
+    if (pitch === w * 4) pixels.set(new Uint32Array(bytes, 0, w * h));
+    else for (let y = 0; y < h; y++) pixels.set(new Uint32Array(bytes, y * pitch, w), y * w);
     s.SDL_DestroySurface(surface);
     return { pixels, w, h };
   }
@@ -235,7 +251,9 @@ export class Window {
     this.cursor = c;
     if (!this.cursors.has(c)) this.cursors.set(c, this.sdl.SDL_CreateSystemCursor(CURSOR_ID[c]) as Pointer | null);
     const handle = this.cursors.get(c);
-    if (handle) this.sdl.SDL_SetCursor(handle);
+    // The cursor is global: only the window under the mouse may set it.
+    const mine = Window.open.size < 2 || this.sdl.SDL_GetMouseFocus() === this.win;
+    if (handle && mine) this.sdl.SDL_SetCursor(handle);
   }
 
   readClipboard(): string {
@@ -257,6 +275,7 @@ export class Window {
     if (this.tex) this.sdl.SDL_DestroyTexture(this.tex);
     this.sdl.SDL_DestroyRenderer(this.renderer);
     this.sdl.SDL_DestroyWindow(this.win);
-    this.sdl.SDL_Quit();
+    Window.open.delete(this.id);
+    if (!Window.open.size) this.sdl.SDL_Quit(); // SDL stays up while another window is open
   }
 }
