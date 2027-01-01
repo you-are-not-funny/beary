@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Col, Button, Progress, memo, state, gx } from "../src/index.ts";
+import { sweepMemos } from "../src/ui/node.ts";
 import { listeners } from "../src/ui/state.ts";
 
 test("children: strings, numbers, arrays and false", () => {
@@ -20,4 +21,13 @@ test("memo and chaining", () => {
   expect(memo("k", [1], () => Progress(0.5))).toBe(a);
   expect(memo("k", [2], () => Progress(0.5))).not.toBe(a);
   expect(gx.compile(gx.coord(3).div(10).sin()).ops).toEqual(gx.compile(gx.sin(gx.div(gx.coord(3), 10))).ops);
+});
+
+test("memo forgets keys that a frame did not use", () => {
+  sweepMemos(); sweepMemos();
+  const first = memo("gone", [], () => Progress(1));
+  sweepMemos();
+  expect(memo("gone", [], () => Progress(1))).toBe(first);
+  sweepMemos(); sweepMemos();
+  expect(memo("gone", [], () => Progress(1))).not.toBe(first);
 });

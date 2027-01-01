@@ -112,6 +112,15 @@ let draws = 0;
 win.onExpose(() => draws++);
 win.push(raw(0x204));
 check("expose event draws immediately", draws === 1);
+// Closing a second window must leave the first one running.
+const other = new App({ title: "second", width: 400, height: 300, driver });
+const otherRunning = other.run(() => ({ kind: "box", dir: "column", style: {}, children: [] }));
+await Bun.sleep(300);
+win.push(raw(0x210, (v) => v.setUint32(16, other.nativeWindow!.id, true)));
+await Promise.race([otherRunning, Bun.sleep(1000)]);
+check("closing a second window keeps the first", other.nativeWindow !== null && app.capture() !== null);
+other.quit();
+await otherRunning;
 app.quit();
 await running;
 
